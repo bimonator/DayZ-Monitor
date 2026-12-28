@@ -116,7 +116,8 @@ def test_webhook(url):
     req = urllib.request.Request(
         url,
         data=payload,
-        headers={"Content-Type": "application/json"},
+        # Den Standard-User-Agent von urllib blockt Discord mit 403 (error 1010)
+        headers={"Content-Type": "application/json", "User-Agent": "DayZ-Monitor"},
         method="POST",
     )
     try:

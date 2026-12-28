@@ -180,6 +180,14 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now dayz-monitor
 ```
 
+The monitor itself only needs two small packages. `pandas` and `matplotlib` are
+just for the PNG calendar, so on a Pi you can skip them:
+`pip install python-a2s requests`.
+
+As a service it writes one short line per check to the journal instead of
+redrawing the live view, which keeps the SD card quiet. If the server is down
+when the Pi boots, the monitor logs the outage and keeps trying.
+
 Check on it any time:
 
 ```bash
@@ -296,6 +304,7 @@ python dayz_monitor.py --webhook https://discord.com/api/webhooks/...
 ├── dayz_analyzer.py             # Builds the PNG activity calendar and heatmap
 ├── dayz-monitor.service.example # systemd template for running it 24/7
 ├── dayz_monitor.config.example  # Config template, if you'd rather not use the wizard
+├── test_dayz_monitor.py         # Tests: python -m unittest
 └── requirements.txt             # The Python packages needed
 ```
 
@@ -321,7 +330,7 @@ cached locally so it only happens once.
 - [ ] More regions: South America, Oceania
 - [ ] Hover tooltips and marker popups on the map
 - [ ] Pinch-to-zoom on mobile
-- [ ] `journald` spam guard for the screen-clearing redraws
+- [x] `journald` spam guard for the screen-clearing redraws
 - [ ] Multi-week trend views
 - [ ] PDF export of reports
 

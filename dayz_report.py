@@ -69,7 +69,7 @@ def load_configured_ip():
         ip = cfg.get("ip")
         if ip:
             return ip
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError, AttributeError):
         pass
     return DEFAULT_IP
 
@@ -316,6 +316,18 @@ def compute_summary(rows):
 # ---------------------------------------------------------------------------
 
 def lookup_location(ip, cache_path):
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            cached = json.load(f)
+        # Aeltere Caches kennen ihre IP nicht und dienen nur als Notnagel,
+        # ein Cache fuer einen anderen Server gilt gar nicht.
+        if cached.get("ip") == ip:
+            return cached
+        if "ip" in cached:
+            cached = None
+    except (OSError, ValueError, AttributeError):
+        cached = None
+
     if requests is not None:
         try:
             resp = requests.get(
@@ -334,6 +346,7 @@ def lookup_location(ip, cache_path):
 
             if data.get("status") == "success":
                 loc = {
+                    "ip": ip,
                     "city": data.get("city", ""),
                     "country": data.get("country", ""),
                     "region": data.get("regionName", ""),
@@ -365,18 +378,7 @@ def lookup_location(ip, cache_path):
         except Exception:
             pass
 
-    try:
-        with open(
-            cache_path,
-            encoding="utf-8"
-        ) as f:
-            return json.load(f)
-
-    except (
-        OSError,
-        json.JSONDecodeError
-    ):
-        return None
+    return cached
 
 
 def ensure_coordinates(loc):
@@ -760,8 +762,6 @@ except ImportError:
 for _key, _region in GENERATED_REGIONS.items():
     _region.setdefault("lakes", [])
     MAP_REGIONS[_key] = _region
-
-FALLBACK_REGION = "europe"
 
 
 def project_point(lon, lat, ref_lat=EUROPE_REF_LAT):

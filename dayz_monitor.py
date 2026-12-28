@@ -86,12 +86,19 @@ import shutil
 # ohne das hier wuerden Umlaute abstuerzen und Farbcodes als Muell erscheinen.
 for _stream in (sys.stdout, sys.stderr):
     try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
+        # line_buffering: sonst haengt die Ausgabe unter systemd im Puffer fest
+        _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     except (AttributeError, OSError):
         pass
 
 if os.name == "nt":
     os.system("")  # schaltet die ANSI-Escape-Verarbeitung in cmd.exe frei
+
+# Ohne Terminal (systemd, Umleitung in eine Datei) gibt es pro Scan nur eine
+# schlichte Zeile: das Neuzeichnen wuerde das Journal auf der SD-Karte fluten.
+LIVE = sys.stdout.isatty()
+if not LIVE:
+    GREEN = RED = RESET = YELLOW = ""
 
 
 try:
@@ -148,9 +155,11 @@ def read_config(path: Path) -> dict[str, str | int | float]:
     try:
         with open(path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
+        if not isinstance(cfg, dict):
+            raise ValueError("not a JSON object")
         # nur zulässige Schlüssel übernehmen: webhook, ip, port, interval
         defaults = {k: v for k, v in cfg.items() if k in ("webhook", "ip", "port", "interval")}
-    except (json.JSONDecodeError, IOError):
+    except (ValueError, OSError):
         print("Warning: dayz_monitor.config is not valid JSON - ignoring it.")
         print("         Recreate it with:  python setup.py")
         return {}
@@ -197,7 +206,8 @@ def find_query_port(ip, start_port, timeout):
 # ---------------------------------------------------------------------------
 
 def init_log_file(path):
-    if not os.path.exists(path):
+    # Leere Datei zaehlt als neu: nach einem Stromausfall kann sie 0 Byte haben
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
         with open(path, "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(
                 ["timestamp", "status", "ping_ms", "players", "max_players", "event", "details"]
@@ -235,16 +245,20 @@ def send_webhook(url, message):
 
 def query_server(ip, port, timeout):
     """Fragt Ping/Spieleranzahl ab. Gibt Dict zurück, im Fehlerfall mit 'error'-Key."""
-    try:
-        info = a2s.info((ip, port), timeout=timeout)
-        return {
-            "ping_ms": round(info.ping * 1000, 1) if info.ping is not None else None,
-            "players": info.player_count,
-            "max_players": info.max_players,
-            "server_name": info.server_name,
-        }
-    except Exception as e:
-        return {"error": str(e)}
+    # A2S laeuft ueber UDP: ein einzelnes verlorenes Paket ist kein Ausfall,
+    # deshalb gilt der Server erst nach zwei Fehlversuchen als offline.
+    for _ in range(2):
+        try:
+            info = a2s.info((ip, port), timeout=timeout)
+            return {
+                "ping_ms": round(info.ping * 1000, 1) if info.ping is not None else None,
+                "players": info.player_count,
+                "max_players": info.max_players,
+                "server_name": info.server_name,
+            }
+        except Exception as e:
+            error = str(e)
+    return {"error": error}
 
 
 # ---------------------------------------------------------------------------
@@ -280,13 +294,17 @@ def main():
         print(f"Could not reach the server at {args.ip} on any of the tested ports.")
         print("Possible reasons: server offline, wrong IP, firewall, or the query port is")
         print("outside the range tested automatically. Your host's control panel usually lists it.")
-        sys.exit(1)
-    if port != args.port:
+        if LIVE:
+            sys.exit(1)
+        # Als Dienst weiterlaufen: sonst fehlt der Ausfall im Log, wenn der Pi
+        # startet, waehrend der Server gerade offline ist.
+        print("Running without a terminal - will keep trying.\n")
+    elif port != args.port:
         print(f"Port {args.port} did not respond - port {port} works and will be used.\n")
     else:
         print(f"Connected successfully (port {port}).\n")
 
-    print(f"Monitoring {args.ip}:{port} every {args.interval} seconds")
+    print(f"Monitoring {args.ip}:{port or args.port} every {args.interval} seconds")
     print(f"Log file: {os.path.abspath(args.log)}")
     print(f"Webhook notifications: {'enabled' if args.webhook else 'disabled'}")
     print("Stop with Ctrl+C\n")
@@ -296,19 +314,22 @@ def main():
 
     try:
         while True:
-            cycle_start = time.time()
-            result = query_server(args.ip, port, args.timeout)
+            # monotonic: der Pi hat keine Uhr, NTP stellt die Zeit im Betrieb um
+            cycle_start = time.monotonic()
+            if port is None:
+                port = find_query_port(args.ip, args.port, args.timeout)
+            result = query_server(args.ip, port or args.port, args.timeout)
 
-            print("\033[2J\033[H", end="")
+            if LIVE:
+                print("\033[2J\033[H", end="")
 
-            for title_line in TITLE.strip("\n").splitlines():
-                print(center_text(title_line))
+                for title_line in TITLE.strip("\n").splitlines():
+                    print(center_text(title_line))
 
-            print()
+                print()
 
-            for ping in ping_history:
-                print(center_text(ping))
-
+                for ping in ping_history:
+                    print(center_text(ping))
 
             if "error" in result:
                 ts = log_entry(args.log, "offline", "", "", "", "offline", result["error"])
@@ -373,7 +394,7 @@ def main():
 
                 last_count = players
 
-            elapsed = time.time() - cycle_start
+            elapsed = time.monotonic() - cycle_start
             time.sleep(max(0, args.interval - elapsed))
 
     except KeyboardInterrupt:
